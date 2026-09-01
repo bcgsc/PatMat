@@ -3,11 +3,10 @@ import os
 import warnings
 from collections import defaultdict
 from itertools import repeat
-from typing import Any, DefaultDict, Dict, List, Optional, Sequence, Set, Tuple, Union
+from typing import Any, DefaultDict, Dict, Optional, Sequence, Set, Tuple, Union
 
 import pysam
 import tabix
-from tqdm import tqdm
 
 from patmat.core.phase_processing import get_block
 from patmat.io.file_utils import openfile
@@ -303,6 +302,7 @@ def write_per_read_variant_file(
     out_file: str,
     mapping_quality: int,
     include_supplementary: bool,
+    chrom: str,
 ) -> None:
     """Extract and write per-read information for variants.
 
@@ -314,53 +314,55 @@ def write_per_read_variant_file(
         out_file: Output file path
         mapping_quality: Minimum mapping quality threshold
         include_supplementary: Whether to include supplementary alignments
+        chrom: Chromosome name to process
     """
     outfile = open(out_file, "w")
-    for chrom, feed_list in vcf_dict.items():
-        # TODO: is this really necessary? only getting the count
-        # does it break if bam_file has no alignments? do we see that?
-        # bamiter, bam, count = open_alignment(bam_file, chrom)
-        if True:  #  count > 0:
-            # sort by position:
-            feed_list = sorted(feed_list, key=lambda x: x[1])
-            vcf_info_list = [
-                list(feed_list)[x : x + chunk] for x in range(0, len(feed_list), chunk)
-            ]
+    feed_list = vcf_dict.get(chrom, [])
 
-            p = mp.Pool(processes)
-            results = p.starmap(
-                get_variant_info,
-                list(
-                    zip(
-                        vcf_info_list,
-                        repeat(bam_file),
-                        repeat(chrom),
-                        repeat(mapping_quality),
-                        repeat(include_supplementary),
+    # TODO: is this really necessary? only getting the count
+    # does it break if bam_file has no alignments? do we see that?
+    # bamiter, bam, count = open_alignment(bam_file, chrom)
+    if True:  #  count > 0:
+        # sort by position:
+        feed_list = sorted(feed_list, key=lambda x: x[1])
+        vcf_info_list = [
+            list(feed_list)[x: x + chunk] for x in range(0, len(feed_list), chunk)
+        ]
+
+        p = mp.Pool(processes)
+        results = p.starmap(
+            get_variant_info,
+            list(
+                zip(
+                    vcf_info_list,
+                    repeat(bam_file),
+                    repeat(chrom),
+                    repeat(mapping_quality),
+                    repeat(include_supplementary),
+                )
+            ),
+        )
+        p.close()
+        p.join()
+
+        for result in results:
+            if result is not None:
+                for key, val in result.items():
+                    outfile.write(
+                        "\t".join(map(str, key)) + "\t" + ",".join(val) + "\n"
                     )
-                ),
-            )
-            p.close()
-            p.join()
 
-            for result in results:
-                if result is not None:
-                    for key, val in result.items():
-                        outfile.write(
-                            "\t".join(map(str, key)) + "\t" + ",".join(val) + "\n"
-                        )
-
-        else:
-            warnings.warn(
-                "{} does not have any mapped reads in alignment "
-                "file Or alignment is truncated or corrupt indexed. "
-                "Skipping it.".format(chrom)
-            )
+    else:
+        warnings.warn(
+            "{} does not have any mapped reads in alignment "
+            "file Or alignment is truncated or corrupt indexed. "
+            "Skipping it.".format(chrom)
+        )
 
     outfile.close()
 
 
-def vcf2dict(vcf_strand: str, chrom: str) -> DefaultDict[str, Dict[str, str]]:
+def vcf2dict(vcf_strand: str, chrom: str= "") -> DefaultDict[str, Dict[str, str]]:
     """Process and convert the strand-seq VCF file to a dictionary.
 
     Args:
@@ -378,7 +380,9 @@ def vcf2dict(vcf_strand: str, chrom: str) -> DefaultDict[str, Dict[str, str]]:
     vcf_file = openfile(vcf_strand)
     for line in vcf_file:
         line = line.rstrip().split("\t")
-        if line[0] != chrom:
+        if line[0].startswith("#"):
+            continue
+        if chrom != "" and line[0] != chrom:
             continue
         if line[9].startswith((".|0", "0|.", "1|.", ".|1")):
             line[9] = (
@@ -423,7 +427,9 @@ def strand_vcf2dict_phased(
     with openfile(vcf) as vf:
         for line in vf:
             line = line.rstrip().split("\t")
-            if line[0] != chrom:
+            if line[0].startswith("#"):
+                continue
+            if chrom != "" and line[0] != chrom:
                 continue
             if not include_all_variants and line[6] not in ["PASS", "."]:
                 continue
@@ -497,7 +503,7 @@ def vcf2dict_phased(
     tb_vcf = tabix.open(os.path.abspath(vcf))
     for block in blocks:
         b_chrom, b_start, b_end = block
-        if b_chrom != chrom:
+        if chrom != "" and b_chrom != chrom:
             continue
         try:
             records_whats = tb_vcf.query(b_chrom, b_start - 1, b_end + 1)
@@ -586,7 +592,9 @@ def vcf2dict_phased(
     with openfile(vcf) as vf:
         for line in vf:
             line = line.rstrip().split("\t")
-            if line[0] != chrom:
+            if line[0].startswith("#"):
+                continue
+            if chrom != "" and line[0] != chrom:
                 continue
             if not include_all_variants and line[6] not in ["PASS", "."]:
                 continue
