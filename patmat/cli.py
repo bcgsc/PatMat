@@ -30,7 +30,7 @@ import sys
 import typing
 import warnings
 
-import pysam
+import dill
 import tabix
 from logzero import DEBUG, INFO, logger
 
@@ -113,13 +113,25 @@ def main(raw_arguments: typing.Optional[typing.List[str]] = None) -> None:
 
     reads_hap = dict()
     re_assignment_vars = dict()
-    for chrom in sorted(chroms.keys()):
-        print("#############  Processing chromosome {}  #############".format(chrom))
+    cache_path = out_prefix + "_re_assignment_vars.pkl"
+    reads_cache_path = out_prefix + "_reads_cache.pkl"
+    if cache_path and os.path.isfile(cache_path):
+        logger.debug(f"Loading cached re-assignment variables from {cache_path}")
+        with open(cache_path, "rb") as fh:
+            re_assignment_vars = dill.load(fh)
+    if reads_cache_path and os.path.isfile(reads_cache_path):
+        logger.debug(f"Loading cached reads haplotype information from {reads_cache_path}")
+        with open(reads_cache_path, "rb") as fh:
+            reads_hap = dill.load(fh)
 
+    else:  # If cache files do not exist, process the chromosomes and build the necessary data structures
+        logger.debug(f"loading strandseq info from {vcf}")
+
+        # TODO update strand_phased_vars to be split by chromosome?
         final_dict, strand_phased_vars, phase_block_stat, blocks_dict = (
             process_strand_seq_vcf(
                 vcf,
-                chrom,
+                "",  # all chroms
                 args.strand_vcf,
                 args.phased,
                 args.include_all_variants,
@@ -127,60 +139,83 @@ def main(raw_arguments: typing.Optional[typing.List[str]] = None) -> None:
             )
         )
 
-        if strand_phased_vars == 0:
-            warnings.warn(f"No phased strand-seq variant for {chrom}, skipping it.")
-            continue
+        for chrom in sorted(chroms.keys()):
+            print("#############  Processing chromosome {}  #############".format(chrom))
 
-        read_info_file = out_prefix + "_temp_VarReadinfo_" + chrom + ".tsv"
-        write_per_read_variant_file(
-            final_dict,
-            bam_file,
-            chunk,
-            processes,
-            read_info_file,
-            args.mapping_quality,
-            args.include_supplementary,
-        )
-        read_dict_HP_temp = build_read_dict_HP_temp(read_info_file)
-        if not read_dict_HP_temp:
-            warnings.warn("No phased read for {}." " Skipping it.".format(chrom))
-            continue
+            logger.debug(f"Processing chromosome {chrom}")
 
-        per_var_info, read_dict_HP_temp_reass = update_per_var_info(
-            hap_ratio,
-            min_variant,
-            read_info_file,
-            read_dict_HP_temp,
-        )
-
-        add_reads_hap(hap_ratio, min_variant, reads_hap, read_dict_HP_temp_reass)
-
-        variant_dict_HP = build_variant_dict_HP(reads_hap, read_info_file, per_var_info)
-
-        records_chrom = vcf_tb.query(chrom, 0, chroms[chrom] + 1)
-        for line in records_chrom:
-            format_values = dict(zip(line[8].split(":"), line[9].split(":")))
-            if "PS" in format_values:
-                del format_values["PS"]
-
-            if not args.include_all_variants and line[6] not in ["PASS", "."]:
+            if strand_phased_vars == 0:
+                logger.warning(f"No phased strand-seq variant for {chrom}, skipping it.")
                 continue
-            if format_values["GT"].startswith(
-                ("0/1", "1/0", "0|1", "1|0", "1/2", "1|2", "2/1", "2|1")
-            ):
-                re_assignment_vars[tuple(line[0:2])] = process_variant(
-                    line,
-                    format_values,
-                    variant_dict_HP,
-                    per_var_info,
-                    min_read_reassignment,
-                    phase_block_stat,
-                    blocks_dict,
-                )
-        os.remove(read_info_file)
 
-        per_var_info.clear()
+            read_info_file = out_prefix + "_temp_VarReadinfo_" + chrom + ".tsv"
+            logger.debug(f"writing per-read variant file to {read_info_file}")
+            write_per_read_variant_file(
+                final_dict,
+                bam_file,
+                chunk,
+                processes,
+                read_info_file,
+                args.mapping_quality,
+                args.include_supplementary,
+                chrom,
+            )
+            logger.debug(f"Read info file for chromosome {chrom} written to {read_info_file}")
 
+            read_dict_HP_temp = build_read_dict_HP_temp(read_info_file)
+            if not read_dict_HP_temp:
+                logger.warning(f"No phased read for {chrom}. Skipping it.")
+                continue
+
+            logger.debug(f"Update per-variant information and reassign read counts for chromosome {chrom}.")
+            per_var_info, read_dict_HP_temp_reass = update_per_var_info(
+                hap_ratio,
+                min_variant,
+                read_info_file,
+                read_dict_HP_temp,
+            )
+            read_dict_HP_temp.clear()
+
+            logger.debug("updating reads haplotype information")
+            add_reads_hap(hap_ratio, min_variant, reads_hap, read_dict_HP_temp_reass)
+            # re_assignment_vars[chrom] = read_dict_HP_temp_reass # for debugging only
+
+            variant_dict_HP = build_variant_dict_HP(reads_hap, read_info_file, per_var_info)
+
+            logger.debug(f"Building variant dictionary for chromosome {chrom}.")
+            records_chrom = vcf_tb.query(chrom, 0, chroms[chrom] + 1)
+            for line in records_chrom:
+                format_values = dict(zip(line[8].split(":"), line[9].split(":")))
+                if "PS" in format_values:
+                    del format_values["PS"]
+
+                if not args.include_all_variants and line[6] not in ["PASS", "."]:
+                    continue
+                if format_values["GT"].startswith(
+                    ("0/1", "1/0", "0|1", "1|0", "1/2", "1|2", "2/1", "2|1")
+                ):
+                    re_assignment_vars[tuple(line[0:2])] = process_variant(
+                        line,
+                        format_values,
+                        variant_dict_HP,
+                        per_var_info,
+                        min_read_reassignment,
+                        phase_block_stat,
+                        blocks_dict,
+                    )
+                if args.clean:
+                    os.remove(read_info_file)
+
+                per_var_info.clear()
+        logger.debug("completed processing all chromosomes for re-assignment of variants and building reads haplotype information.")
+
+        # Save the updated cache files after processing all chromosomes
+        with open(cache_path, "wb") as fh:
+            dill.dump(re_assignment_vars, fh)
+        with open(reads_cache_path, "wb") as fh:
+            dill.dump(reads_hap, fh)
+
+    logger.debug("writing merged known DMR regions to temporary file")
     temp_DMR_file = out_prefix + "_temp_knownDMR.tsv"
     write_merged_dmr_regions(known_dmr, temp_DMR_file)
 
