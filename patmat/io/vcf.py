@@ -1,4 +1,4 @@
-from typing import Dict, TextIO, Union
+from typing import Dict
 
 from patmat.io.file_utils import openfile
 
