@@ -32,6 +32,7 @@ import warnings
 
 import pysam
 import tabix
+from logzero import DEBUG, INFO, logger
 
 from patmat.core.allele_processing import process_variant
 from patmat.core.haplotype import (
@@ -80,6 +81,8 @@ def out_pofo_freq(hp_fre, chrom, output):
 
 def main(raw_arguments: typing.Optional[typing.List[str]] = None) -> None:
     args = _parse_arguments(raw_arguments or sys.argv[1:])
+    logger.setLevel(DEBUG if args.verbose else INFO)
+
     """
     The main function that uses user's inputs and other functions to phase and
     assign PofO to variants and methylation.
@@ -238,12 +241,14 @@ def main(raw_arguments: typing.Optional[typing.List[str]] = None) -> None:
     chrom_hp_origin = pofo_final_dict(chrom_hp_origin_count, args.min_pofo_score)
 
     print("################## Assigning PofO to Variants ##################")
+    logger.debug("Assigning PofO to variants")
     info_out_dict = process_variant_assignments(
         vcf, out_prefix, re_assignment_vars, chrom_hp_origin
     )
 
     if args.sv_vcf is not None:
         print("################## Assigning PofO to SVs ##################")
+        logger.debug("Assigning PofO to SVs")
         all_sv_files = args.sv_vcf
         for sv_file in all_sv_files:
             pofo_sv_write(
@@ -726,6 +731,17 @@ def _parse_arguments(raw_arguments: typing.List[str]) -> argparse.Namespace:
         " is not enough memory, specify less number processes"
         " using this flag for DSS to allocate available memory "
         "for less processes.",
+    )
+    optional.add_argument(
+        "--verbose",
+        action="store_true",
+        help="Enable verbose output.",
+    )
+    optional.add_argument(
+        "--no_clean",
+        dest="clean",
+        action="store_false",
+        help="Enable verbose output.",
     )
     optional = parser.add_argument_group("Help and version options")
     optional.add_argument(
