@@ -1,5 +1,7 @@
 import subprocess
 
+from logzero import logger
+
 
 def bgzip_and_tabix(filename: str) -> None:
     """Compress file with bgzip and create tabix index.
@@ -23,6 +25,7 @@ def run_command(cmd: str) -> None:
     Raises:
         subprocess.CalledProcessError: If the command returns non-zero exit status
     """
+    logger.debug(f"Running command: {cmd}")
     subprocess.run(
         cmd,
         shell=True,
