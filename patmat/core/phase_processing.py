@@ -186,12 +186,7 @@ def write_sv_line(
     for pattern in replace_patterns:
         value_string = value_string.replace(pattern[0], pattern[1])
 
-    line_out = (
-        line[0:8]
-        + [":".join(format_values.keys())]
-        + [value_string]
-        + additional_values
-    )
+    line_out = line[0:8] + [":".join(format_values.keys())] + [value_string] + additional_values
     sv_assignment_file.write("\t".join(line_out[0:-4]) + "\n")
     sv_assignment_info_file.write("\t".join(line_out) + "\n")
 
@@ -256,9 +251,7 @@ def pofo_sv_write(
 
             elif chromosome in chrom_hp_origin:
                 if gt in ["0/1", "1/0", "0|1", "1|0"] and "RNAMES=" in line[7]:
-                    hp_counts = count_reads_haplotypes(
-                        chromosome, reads_hap, read_column=line[7]
-                    )
+                    hp_counts = count_reads_haplotypes(chromosome, reads_hap, read_column=line[7])
                     haplotype = determine_haplotype_from_counts(
                         hp_counts, hapratio, min_read_reassignment
                     )
@@ -318,9 +311,7 @@ def pofo_sv_write(
                     additional_values = ["NA"] * 4
             else:
                 if gt in ["0/1", "1/0", "0|1", "1|0"] and "RNAMES=" in line[7]:
-                    hp_counts = count_reads_haplotypes(
-                        chromosome, reads_hap, read_column=line[7]
-                    )
+                    hp_counts = count_reads_haplotypes(chromosome, reads_hap, read_column=line[7])
                     haplotype = determine_haplotype_from_counts(
                         hp_counts, hapratio, min_read_reassignment
                     )
@@ -368,9 +359,10 @@ def write_bam_phase(
         mapping_quality: Minimum mapping quality threshold
         include_supplementary: Whether to include supplementary alignments
     """
-    with pysam.AlignmentFile(in_file, "rb") as bam, pysam.AlignmentFile(
-        out_file, "wb", template=bam
-    ) as outfile:
+    with (
+        pysam.AlignmentFile(in_file, "rb") as bam,
+        pysam.AlignmentFile(out_file, "wb", template=bam) as outfile,
+    ):
         for read in bam:
             # TODO check if header needs filtering or not
 
@@ -383,7 +375,9 @@ def write_bam_phase(
                 continue
 
             elif (read.reference_name, read.query_name) in reads_hap:
-                read.set_tag("HP", reads_hap[(read.reference_name, read.query_name)], value_type='i')
+                read.set_tag(
+                    "HP", reads_hap[(read.reference_name, read.query_name)], value_type="i"
+                )
 
             outfile.write(read)
 
@@ -463,4 +457,6 @@ def alignment_writer(
                     read.set_tag("HP", None)
                     read.set_tag("PS", None)
                     outfile.write(read)
-            logger.info(f"Processing of chromosome {chrom} completed. Output written to {outfile_file}_{chrom}.bam")
+            logger.info(
+                f"Processing of chromosome {chrom} completed. Output written to {outfile_file}_{chrom}.bam"
+            )

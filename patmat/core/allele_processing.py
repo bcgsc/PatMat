@@ -120,18 +120,13 @@ def determine_reassignment(
     # Default - no reassignment
     else:
         format_values["GT"] = (
-            format_values["GT"]
-            .replace("|", "/")
-            .replace("2/1", "1/2")
-            .replace("1/0", "0/1")
+            format_values["GT"].replace("|", "/").replace("2/1", "1/2").replace("1/0", "0/1")
         )
 
 
 def calculate_allele_stats(
     variant_dict_HP: Dict[Tuple[str, str], Dict[Tuple[str, int], int]],
-    per_var_info: Dict[
-        Tuple[str, str], Dict[Union[str, Tuple[str, str]], Union[int, float]]
-    ],
+    per_var_info: Dict[Tuple[str, str], Dict[Union[str, Tuple[str, str]], Union[int, float]]],
     var_key: Tuple[str, str],
     ref_allele: str,
     alt_allele: str,
@@ -158,17 +153,13 @@ def calculate_allele_stats(
         "all_cov": per_var_info[var_key]["all"],
     }
 
-    ratios = calculate_coverage_ratios(
-        counts, per_var_info, var_key, ref_allele, alt_allele
-    )
+    ratios = calculate_coverage_ratios(counts, per_var_info, var_key, ref_allele, alt_allele)
     return counts, ratios
 
 
 def calculate_coverage_ratios(
     counts: Dict[str, int],
-    per_var_info: Dict[
-        Tuple[str, str], Dict[Union[str, Tuple[str, str]], Union[int, float]]
-    ],
+    per_var_info: Dict[Tuple[str, str], Dict[Union[str, Tuple[str, str]], Union[int, float]]],
     var_key: Tuple[str, str],
     ref_allele: str,
     alt_allele: str,
@@ -248,9 +239,7 @@ def process_variant(
     counts, ratios = calculate_allele_stats(
         variant_dict_HP, per_var_info, var_key, ref_allele, alt_allele
     )
-    additional_info = build_additional_info(
-        counts, ratios, line, phase_block_stat, blocks_dict
-    )
+    additional_info = build_additional_info(counts, ratios, line, phase_block_stat, blocks_dict)
 
     determine_reassignment(
         counts,

@@ -60,9 +60,7 @@ def process_variant_assignments(
     return info_out_dict
 
 
-def write_headers(
-    vcf_file: TextIO, assignment_file: TextIO, info_file: TextIO
-) -> Optional[str]:
+def write_headers(vcf_file: TextIO, assignment_file: TextIO, info_file: TextIO) -> Optional[str]:
     """Write headers to output files and return first data line if found.
 
     Args:
@@ -259,7 +257,7 @@ def is_valid_reassignment(
 
 
 def extract_variant_counts(
-    var_info: Sequence[Union[str, int, float]]
+    var_info: Sequence[Union[str, int, float]],
 ) -> Dict[str, Union[str, int, float]]:
     """Extract count information from variant info.
 
@@ -440,9 +438,7 @@ def process_format_fields(line: Sequence[str]) -> Dict[str, str]:
     return format_values
 
 
-def format_unassigned_variant(
-    line: Sequence[str], format_values: Dict[str, str]
-) -> str:
+def format_unassigned_variant(line: Sequence[str], format_values: Dict[str, str]) -> str:
     """Format an unassigned variant line.
 
     Args:
@@ -453,11 +449,7 @@ def format_unassigned_variant(
         Formatted variant line string with unphased genotypes
     """
     return (
-        "\t".join(
-            line[0:8]
-            + [":".join(format_values.keys())]
-            + [":".join(format_values.values())]
-        )
+        "\t".join(line[0:8] + [":".join(format_values.keys())] + [":".join(format_values.values())])
         .replace("1|0", "0/1")
         .replace("2|1", "1/2")
         .replace("|", "/")

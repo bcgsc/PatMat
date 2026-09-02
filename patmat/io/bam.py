@@ -26,9 +26,7 @@ def get_chroms_from_bam(filename: str) -> Set[str]:
 
 def open_alignment(
     alignment_file: str, window: Optional[str]
-) -> Tuple[
-    Union[pysam.libcalignmentfile.IteratorRowRegion, str], pysam.AlignmentFile, int
-]:
+) -> Tuple[Union[pysam.libcalignmentfile.IteratorRowRegion, str], pysam.AlignmentFile, int]:
     """Open an alignment file and create BAM iterator for specified region.
 
     Args:

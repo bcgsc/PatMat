@@ -115,7 +115,7 @@ def main(raw_arguments: typing.Optional[typing.List[str]] = None) -> None:
     chroms = get_chroms_from_vcf(vcf)
     bam_chroms = get_chroms_from_bam(bam_file)
 
-    #STAGE 1 get strandseq phase information from bam file  and phase the heterozygous variant events in the vcf
+    # STAGE 1 get strandseq phase information from bam file  and phase the heterozygous variant events in the vcf
     reads_hap = dict()
     re_assignment_vars = dict()
     cache_path = out_prefix + "_re_assignment_vars.pkl"
@@ -133,15 +133,13 @@ def main(raw_arguments: typing.Optional[typing.List[str]] = None) -> None:
         logger.debug(f"loading strandseq info from {vcf}")
 
         # TODO update strand_phased_vars to be split by chromosome?
-        final_dict, strand_phased_vars, phase_block_stat, blocks_dict = (
-            process_strand_seq_vcf(
-                vcf,
-                "",  # all chroms
-                args.strand_vcf,
-                args.phased,
-                args.include_all_variants,
-                args.ignore_blocks_single,
-            )
+        final_dict, strand_phased_vars, phase_block_stat, blocks_dict = process_strand_seq_vcf(
+            vcf,
+            "",  # all chroms
+            args.strand_vcf,
+            args.phased,
+            args.include_all_variants,
+            args.ignore_blocks_single,
         )
 
         for chrom in sorted(chroms.keys()):
@@ -172,7 +170,9 @@ def main(raw_arguments: typing.Optional[typing.List[str]] = None) -> None:
                 logger.warning(f"No phased read for {chrom}. Skipping it.")
                 continue
 
-            logger.debug(f"Update per-variant information and reassign read counts for chromosome {chrom}.")
+            logger.debug(
+                f"Update per-variant information and reassign read counts for chromosome {chrom}."
+            )
             per_var_info, read_dict_HP_temp_reass = update_per_var_info(
                 hap_ratio,
                 min_variant,
@@ -212,7 +212,9 @@ def main(raw_arguments: typing.Optional[typing.List[str]] = None) -> None:
                     os.remove(read_info_file)
 
                 per_var_info.clear()
-        logger.debug("completed processing all chromosomes for re-assignment of variants and building reads haplotype information.")
+        logger.debug(
+            "completed processing all chromosomes for re-assignment of variants and building reads haplotype information."
+        )
 
         # Save the updated cache files after processing all chromosomes
         with open(cache_path, "wb") as fh:
@@ -272,8 +274,7 @@ def main(raw_arguments: typing.Optional[typing.List[str]] = None) -> None:
         )
         logger.debug("Finished writing phased BAM file.")
 
-
-    #STAGE 3: Extract methylation frequency at known DMRs and run DSS to find differentially methylated CpGs between haplotypes
+    # STAGE 3: Extract methylation frequency at known DMRs and run DSS to find differentially methylated CpGs between haplotypes
     out_freqhp1 = out_prefix + "_Temp_NonPofO_HP1-HP2_MethylationHP1.tsv"
     out_freqhp2 = out_prefix + "_Temp_NonPofO_HP1-HP2_MethylationHP2.tsv"
     if not os.path.exists(out_freqhp1) or not os.path.exists(out_freqhp2):
@@ -328,16 +329,34 @@ def main(raw_arguments: typing.Optional[typing.List[str]] = None) -> None:
             )
 
     print("############ Preparing PofO Tagged Alignment File #############")
-    logger.debug("Preparing PofO tagged alignment file. This may take a while, especially for large BAM files.")
+    logger.debug(
+        "Preparing PofO tagged alignment file. This may take a while, especially for large BAM files."
+    )
     pofo_tagged_cram_file = out_prefix + "_PofO_Tagged.cram"
     chrom_prefix = out_prefix + "_PofO_Tagged"
 
     with Pool(processes=processes) as pool:
-        pool.starmap(alignment_writer, [(bam_file, chrom, reads_hap, chrom_hp_origin, chrom_prefix, args.mapping_quality, args.include_supplementary) for chrom in list(bam_chroms) + ["*"]])
+        pool.starmap(
+            alignment_writer,
+            [
+                (
+                    bam_file,
+                    chrom,
+                    reads_hap,
+                    chrom_hp_origin,
+                    chrom_prefix,
+                    args.mapping_quality,
+                    args.include_supplementary,
+                )
+                for chrom in list(bam_chroms) + ["*"]
+            ],
+        )
 
     # combine the PofO tagged CRAM file and sort it, write index
     split_process = processes // 2 if processes > 1 else 1
-    run_command(f"samtools merge -u --threads {split_process} - {chrom_prefix}*.bam --no-PG | samtools sort -@ {split_process} -m 2G -o {pofo_tagged_cram_file} --write-index --reference {reference} -O cram")
+    run_command(
+        f"samtools merge -u --threads {split_process} - {chrom_prefix}*.bam --no-PG | samtools sort -@ {split_process} -m 2G -o {pofo_tagged_cram_file} --write-index --reference {reference} -O cram"
+    )
 
     if args.clean:
         run_command("rm {}*bam".format(chrom_prefix))
@@ -352,10 +371,7 @@ def main(raw_arguments: typing.Optional[typing.List[str]] = None) -> None:
         )
     else:
         print("Per chromosome info for the variants in the input vcf file:")
-    print(
-        "chrom\tall_het_snvs\tall_het_indels\t"
-        "pofo_assigned_het_snvs\tpofo_assigned_het_indels"
-    )
+    print("chrom\tall_het_snvs\tall_het_indels\tpofo_assigned_het_snvs\tpofo_assigned_het_indels")
     for key, val in info_out_dict.items():
         print(
             "\t".join(
@@ -424,7 +440,7 @@ def _parse_arguments(raw_arguments: typing.List[str]) -> argparse.Namespace:
         action="store",
         type=str,
         required=True,
-        help="The path to the coordinate sorted bam file with methylation" " tag.",
+        help="The path to the coordinate sorted bam file with methylation tag.",
     )
     required.add_argument(
         "--output",
@@ -432,10 +448,7 @@ def _parse_arguments(raw_arguments: typing.List[str]) -> argparse.Namespace:
         action="store",
         type=str,
         required=True,
-        help=(
-            "The path to directory and prefix to save "
-            "files. e.g path/to/directory/prefix"
-        ),
+        help=("The path to directory and prefix to save files. e.g path/to/directory/prefix"),
     )
     required.add_argument(
         "--vcf",
@@ -626,8 +639,7 @@ def _parse_arguments(raw_arguments: typing.List[str]) -> argparse.Namespace:
         required=False,
         default=2,
         help=(
-            "Minimum number of reads to support a variant"
-            " to assign to each haplotype. Default= 2"
+            "Minimum number of reads to support a variant to assign to each haplotype. Default= 2"
         ),
     )
     optional.add_argument(
@@ -737,7 +749,7 @@ def _parse_arguments(raw_arguments: typing.List[str]) -> argparse.Namespace:
         type=int,
         default=500,
         required=False,
-        help=("The size of smoothing window, in " "basepairs. Default is 500."),
+        help=("The size of smoothing window, in basepairs. Default is 500."),
     )
     optional.add_argument(
         "--smoothing_flag",
