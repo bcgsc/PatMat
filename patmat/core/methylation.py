@@ -74,7 +74,7 @@ def check_dmr_validity(
 
 
 def calculate_diff_scores(
-    meth_stats: Tuple[int, int, float, float]
+    meth_stats: Tuple[int, int, float, float],
 ) -> Tuple[float, float, int, int]:
     """Calculate differential methylation scores.
 
@@ -183,12 +183,8 @@ def update_maternal_hp1_dominant(
     chrom_hp_origin_count[(dmr_chrom, "paternal")]["dmr_HP2"] += 1
     chrom_hp_origin_count[(dmr_chrom, "maternal")]["allcg_HP1"] += num_cg
     chrom_hp_origin_count[(dmr_chrom, "paternal")]["allcg_HP2"] += num_cg
-    chrom_hp_origin_count[(dmr_chrom, "maternal")]["alldiff_HP1"] += (
-        diff_cg_hp1 + diff_cg_hp2
-    )
-    chrom_hp_origin_count[(dmr_chrom, "paternal")]["alldiff_HP2"] += (
-        diff_cg_hp1 + diff_cg_hp2
-    )
+    chrom_hp_origin_count[(dmr_chrom, "maternal")]["alldiff_HP1"] += diff_cg_hp1 + diff_cg_hp2
+    chrom_hp_origin_count[(dmr_chrom, "paternal")]["alldiff_HP2"] += diff_cg_hp1 + diff_cg_hp2
 
 
 def update_maternal_hp2_dominant(
@@ -203,12 +199,8 @@ def update_maternal_hp2_dominant(
     chrom_hp_origin_count[(dmr_chrom, "paternal")]["dmr_HP1"] += 1
     chrom_hp_origin_count[(dmr_chrom, "maternal")]["allcg_HP2"] += num_cg
     chrom_hp_origin_count[(dmr_chrom, "paternal")]["allcg_HP1"] += num_cg
-    chrom_hp_origin_count[(dmr_chrom, "maternal")]["alldiff_HP2"] += (
-        diff_cg_hp1 + diff_cg_hp2
-    )
-    chrom_hp_origin_count[(dmr_chrom, "paternal")]["alldiff_HP1"] += (
-        diff_cg_hp1 + diff_cg_hp2
-    )
+    chrom_hp_origin_count[(dmr_chrom, "maternal")]["alldiff_HP2"] += diff_cg_hp1 + diff_cg_hp2
+    chrom_hp_origin_count[(dmr_chrom, "paternal")]["alldiff_HP1"] += diff_cg_hp1 + diff_cg_hp2
 
 
 def update_paternal_hp1_dominant(
@@ -223,12 +215,8 @@ def update_paternal_hp1_dominant(
     chrom_hp_origin_count[(dmr_chrom, "paternal")]["dmr_HP1"] += 1
     chrom_hp_origin_count[(dmr_chrom, "maternal")]["allcg_HP2"] += num_cg
     chrom_hp_origin_count[(dmr_chrom, "paternal")]["allcg_HP1"] += num_cg
-    chrom_hp_origin_count[(dmr_chrom, "maternal")]["alldiff_HP2"] += (
-        diff_cg_hp1 + diff_cg_hp2
-    )
-    chrom_hp_origin_count[(dmr_chrom, "paternal")]["alldiff_HP1"] += (
-        diff_cg_hp1 + diff_cg_hp2
-    )
+    chrom_hp_origin_count[(dmr_chrom, "maternal")]["alldiff_HP2"] += diff_cg_hp1 + diff_cg_hp2
+    chrom_hp_origin_count[(dmr_chrom, "paternal")]["alldiff_HP1"] += diff_cg_hp1 + diff_cg_hp2
 
 
 def update_paternal_hp2_dominant(
@@ -243,12 +231,8 @@ def update_paternal_hp2_dominant(
     chrom_hp_origin_count[(dmr_chrom, "paternal")]["dmr_HP2"] += 1
     chrom_hp_origin_count[(dmr_chrom, "maternal")]["allcg_HP1"] += num_cg
     chrom_hp_origin_count[(dmr_chrom, "paternal")]["allcg_HP2"] += num_cg
-    chrom_hp_origin_count[(dmr_chrom, "maternal")]["alldiff_HP1"] += (
-        diff_cg_hp1 + diff_cg_hp2
-    )
-    chrom_hp_origin_count[(dmr_chrom, "paternal")]["alldiff_HP2"] += (
-        diff_cg_hp1 + diff_cg_hp2
-    )
+    chrom_hp_origin_count[(dmr_chrom, "maternal")]["alldiff_HP1"] += diff_cg_hp1 + diff_cg_hp2
+    chrom_hp_origin_count[(dmr_chrom, "paternal")]["alldiff_HP2"] += diff_cg_hp1 + diff_cg_hp2
 
 
 def process_dmr_line(line: List[str]) -> Tuple[str, int, int, str]:
@@ -363,9 +347,7 @@ def process_dmr_methylation(
     )
 
 
-def write_dmr_output(
-    out_meth: TextIO, line: List[str], stats: Tuple, status: str
-) -> None:
+def write_dmr_output(out_meth: TextIO, line: List[str], stats: Tuple, status: str) -> None:
     """Write DMR statistics to output file.
 
     Args:
@@ -463,9 +445,7 @@ def PofO_dmr(
 
             # Calculate and update scores
             diff_scores = calculate_diff_scores(meth_stats[3:])
-            update_origin_counts(
-                chrom_hp_origin_count, dmr_chrom, origin, num_cg, diff_scores
-            )
+            update_origin_counts(chrom_hp_origin_count, dmr_chrom, origin, num_cg, diff_scores)
 
     out_meth.close()
     return chrom_hp_origin_count
@@ -523,37 +503,23 @@ def pofo_final_dict(
             hp1_allcg_count,
         ]
         if origin.lower() == "maternal":
-            if (
-                hp1_score > hp2_score
-                and hp1_score / (hp1_score + hp2_score) > min_pofo_score
-            ):
+            if hp1_score > hp2_score and hp1_score / (hp1_score + hp2_score) > min_pofo_score:
                 chrom_hp_origin[chrom]["HP1"] = ["maternal"] + add_info1
                 chrom_hp_origin[chrom]["HP2"] = ["paternal"] + add_info1
-            elif (
-                hp2_score > hp1_score
-                and hp2_score / (hp1_score + hp2_score) > min_pofo_score
-            ):
+            elif hp2_score > hp1_score and hp2_score / (hp1_score + hp2_score) > min_pofo_score:
                 chrom_hp_origin[chrom]["HP2"] = ["maternal"] + add_info2
                 chrom_hp_origin[chrom]["HP1"] = ["paternal"] + add_info2
         elif origin.lower() == "paternal":
-            if (
-                hp1_score > hp2_score
-                and hp1_score / (hp1_score + hp2_score) > min_pofo_score
-            ):
+            if hp1_score > hp2_score and hp1_score / (hp1_score + hp2_score) > min_pofo_score:
                 chrom_hp_origin[chrom]["HP1"] = ["paternal"] + add_info1
                 chrom_hp_origin[chrom]["HP2"] = ["maternal"] + add_info1
-            elif (
-                hp2_score > hp1_score
-                and hp2_score / (hp1_score + hp2_score) > min_pofo_score
-            ):
+            elif hp2_score > hp1_score and hp2_score / (hp1_score + hp2_score) > min_pofo_score:
                 chrom_hp_origin[chrom]["HP2"] = ["paternal"] + add_info2
                 chrom_hp_origin[chrom]["HP1"] = ["maternal"] + add_info2
     return chrom_hp_origin
 
 
-def process_cpg_mod_freq(
-    input_file: str, output_file: str, is_modkit: bool = False
-) -> None:
+def process_cpg_mod_freq(input_file: str, output_file: str, is_modkit: bool = False) -> None:
     """Process CpG modification frequency files from methylation tools.
 
     Handles output from either modkit or aligned_bam_to_cpg_scores to produce
@@ -591,9 +557,7 @@ def process_cpg_mod_freq(
                     out.write(f"{chrom}\t{start}\t{end}\t{cov}\t{mod}\t{freq}\n")
 
 
-def out_freq_methbam(
-    out: str, processes: int, reference: str, pb_tech: bool
-) -> None:
+def out_freq_methbam(out: str, processes: int, reference: str, pb_tech: bool) -> None:
     """Run methylation frequency analysis and process outputs.
 
     Runs either modkit or aligned_bam_to_cpg_scores based on technology,
@@ -610,7 +574,6 @@ def out_freq_methbam(
     out_dir = os.path.dirname(out)
     out_pref = os.path.basename(out)
     if pb_tech:
-
         run_command(
             "aligned_bam_to_cpg_scores --bam {} --output-prefix {}"
             " --threads {} --modsites-mode reference "
@@ -643,12 +606,8 @@ def out_freq_methbam(
         )
 
         # process cpg for modkit output
-        process_cpg_mod_freq(
-            out + "_Temp-NonPofO_CpGModFreq_1.bed", out_freqhp1, is_modkit=True
-        )
-        process_cpg_mod_freq(
-            out + "_Temp-NonPofO_CpGModFreq_2.bed", out_freqhp2, is_modkit=True
-        )
+        process_cpg_mod_freq(out + "_Temp-NonPofO_CpGModFreq_1.bed", out_freqhp1, is_modkit=True)
+        process_cpg_mod_freq(out + "_Temp-NonPofO_CpGModFreq_2.bed", out_freqhp2, is_modkit=True)
 
     run_command(
         "rm {}*".format(out + "_Temp-NonPofO_CpGModFreq"),
