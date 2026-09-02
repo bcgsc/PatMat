@@ -60,6 +60,8 @@ from patmat.io.file_utils import openfile
 from patmat.io.vcf import get_chroms_from_vcf
 from patmat.io.write import write_merged_dmr_regions, write_scores
 
+DMA_SCRIPT = os.path.join(os.path.dirname(os.path.realpath(__file__)), "DMA_UsingDSS.R")
+
 
 def out_pofo_freq(hp_fre, chrom, output):
     """
@@ -104,15 +106,16 @@ def main(raw_arguments: typing.Optional[typing.List[str]] = None) -> None:
     known_dmr = os.path.abspath(args.known_dmr)
 
     if not os.path.isfile(vcf + ".tbi"):
-        raise Exception("It seems that vcf file " "is not index by tabix.")
+        raise Exception(f"It seems that vcf file {vcf} is not index by tabix.")
     vcf_tb = tabix.open(vcf)
 
     if args.black_list is not None:
         sites_to_ignore = build_sites_to_ignore(vcf, args.black_list)
 
     chroms = get_chroms_from_vcf(vcf)
-    bam_choms = get_chroms_from_bam(bam_file)
+    bam_chroms = get_chroms_from_bam(bam_file)
 
+    #STAGE 1 get strandseq phase information from bam file  and phase the heterozygous variant events in the vcf
     reads_hap = dict()
     re_assignment_vars = dict()
     cache_path = out_prefix + "_re_assignment_vars.pkl"
@@ -221,56 +224,82 @@ def main(raw_arguments: typing.Optional[typing.List[str]] = None) -> None:
     temp_DMR_file = out_prefix + "_temp_knownDMR.tsv"
     write_merged_dmr_regions(known_dmr, temp_DMR_file)
 
-    temp_at_DMRs_file = out_prefix + "_TempAtDMRs.sam.gz"
-    run_command(
-        "samtools view -h --remove-tag HP,PS -@ {} "
-        "--regions-file {} {}"
-        " | sed '/^@PG/d' | gzip > {}".format(
-            processes, temp_DMR_file, bam_file, temp_at_DMRs_file
-        )
-    )
-    run_command("rm {}*".format(out_prefix + "_temp"))
-
-    temp_non_pofo_dmr_file = out_prefix + "_Temp-NonPofO_dmr.sam.gz"
-    write_sam_phase(
-        temp_at_DMRs_file,
-        temp_non_pofo_dmr_file,
-        reads_hap,
-        args.mapping_quality,
-        args.include_supplementary,
-    )
-
     temp_non_fomo_dmr_bam_file = out_prefix + "_Temp-NonPofO_dmr.bam"
-    run_command(
-        "gunzip -c {0} | samtools sort -@ {1} -o {2} && "
-        "samtools index -@ {1} {2}".format(
-            temp_non_pofo_dmr_file, processes, temp_non_fomo_dmr_bam_file
-        ),
-    )
+    if not os.path.exists(temp_non_fomo_dmr_bam_file):
+        temp_at_DMRs_file = out_prefix + "_TempAtDMRs.sam.gz"
+        run_command(
+            f"time samtools view -h --remove-tag HP,PS -@ {processes} "
+            f"--regions-file {temp_DMR_file} {bam_file}"
+            f" | sed '/^@PG/d' | gzip > {temp_at_DMRs_file}"
+        )
+        if args.clean:
+            run_command("rm {}*".format(out_prefix + "_temp"))
+
+        temp_non_pofo_dmr_file = out_prefix + "_Temp-NonPofO_dmr.sam.gz"
+        logger.debug(f"Writing phased SAM file to {temp_non_pofo_dmr_file}")
+        write_sam_phase(
+            temp_at_DMRs_file,
+            temp_non_pofo_dmr_file,
+            reads_hap,
+            args.mapping_quality,
+            args.include_supplementary,
+        )
+
+        temp_non_fomo_dmr_bam_file = out_prefix + "_Temp-NonPofO_dmr.bam"
+        run_command(
+            "time gunzip -c {0} | samtools sort -@ {1} -o {2} --write-index".format(
+                temp_non_pofo_dmr_file, processes, temp_non_fomo_dmr_bam_file
+            ),
+        )
+
+    # new version
+    temp_non_fomo_dmr_tagged_bam = out_prefix + "_Temp-NonPofO_dmr2-tagged.bam"
+    if not os.path.exists(temp_non_fomo_dmr_tagged_bam):
+        temp_non_fomo_dmr_bam_file2 = out_prefix + "_Temp-NonPofO_dmr2.bam"
+        run_command(
+            f"time samtools view -h --remove-tag HP,PS -@ {processes} "
+            f"--regions-file {temp_DMR_file} {bam_file} "
+            f"--bam -o {temp_non_fomo_dmr_bam_file2}"
+        )
+
+        logger.debug(f"Writing phased BAM file to {temp_non_fomo_dmr_tagged_bam}")
+        write_bam_phase(
+            temp_non_fomo_dmr_bam_file2,
+            temp_non_fomo_dmr_tagged_bam,
+            reads_hap,
+            args.mapping_quality,
+            args.include_supplementary,
+        )
+        logger.debug("Finished writing phased BAM file.")
+
+
+    #STAGE 3: Extract methylation frequency at known DMRs and run DSS to find differentially methylated CpGs between haplotypes
     out_freqhp1 = out_prefix + "_Temp_NonPofO_HP1-HP2_MethylationHP1.tsv"
     out_freqhp2 = out_prefix + "_Temp_NonPofO_HP1-HP2_MethylationHP2.tsv"
-    out_freq_methbam(
-        out_prefix,
-        processes,
-        reference,
-        args.pacbio,
-    )
+    if not os.path.exists(out_freqhp1) or not os.path.exists(out_freqhp2):
+        out_freq_methbam(
+            out_prefix,
+            processes,
+            reference,
+            args.pacbio,
+        )
 
-    run_command(
-        "{} {} {} {} {} {} {} {} {} {} {}".format(
-            "Rscript",
-            os.path.join(os.path.dirname(os.path.realpath(__file__)), "DMA_UsingDSS.R"),
-            out_freqhp1,
-            out_freqhp2,
-            out_prefix + "_Temp",
-            args.equal_disp,
-            args.smoothing_flag,
-            args.smoothing_span,
-            args.delta_cutoff,
-            args.pvalue,
-            dss_processes,
-        ),
-    )
+    DMLfile = out_prefix + "_Temp_DMLtest.tsv"
+    callDMLfile = out_prefix + "_Temp_callDML.tsv"
+    if not os.path.exists(DMLfile) or not os.path.exists(callDMLfile):
+        run_command(
+            f"""Rscript {DMA_SCRIPT} \
+                {out_freqhp1} \
+                {out_freqhp2} \
+                {out_prefix}_Temp \
+                {args.equal_disp} \
+                {args.smoothing_flag} \
+                {args.smoothing_span} \
+                {args.delta_cutoff} \
+                {args.pvalue} \
+                {dss_processes}"""
+        )
+
     bgzip_and_tabix(out_prefix + "_Temp_DMLtest.tsv")
     bgzip_and_tabix(out_prefix + "_Temp_callDML.tsv")
 
