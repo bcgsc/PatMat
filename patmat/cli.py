@@ -25,6 +25,7 @@ __copyright__ = "Copyright (C) 2022, " + __author__
 __license__ = "GPLv3"
 
 import argparse
+from multiprocessing import Pool
 import os
 import sys
 import typing
@@ -45,6 +46,7 @@ from patmat.core.methylation import PofO_dmr, out_freq_methbam, pofo_final_dict
 from patmat.core.phase_processing import (
     alignment_writer,
     pofo_sv_write,
+    write_bam_phase,
     write_sam_phase,
 )
 from patmat.core.subprocess_calls import bgzip_and_tabix, run_command
@@ -297,35 +299,21 @@ def main(raw_arguments: typing.Optional[typing.List[str]] = None) -> None:
             )
 
     print("############ Preparing PofO Tagged Alignment File #############")
+    logger.debug("Preparing PofO tagged alignment file. This may take a while, especially for large BAM files.")
     pofo_tagged_cram_file = out_prefix + "_PofO_Tagged.cram"
-    with pysam.AlignmentFile(bam_file, "rb") as infile_bam:
-        cramHeader = infile_bam.header.to_dict()
-        if "PG" in cramHeader:
-            cramHeader = cramHeader.pop("PG")
-        with pysam.AlignmentFile(
-            pofo_tagged_cram_file,
-            "wc",
-            template=infile_bam,
-            header=cramHeader,
-            reference_filename=reference,
-        ) as outfile_bam:
-            for chrom in list(bam_choms) + ["*"]:
-                alignment_writer(
-                    infile_bam,
-                    chrom,
-                    reads_hap,
-                    chrom_hp_origin,
-                    outfile_bam,
-                    args.mapping_quality,
-                    args.include_supplementary,
-                )
+    chrom_prefix = out_prefix + "_PofO_Tagged"
 
-    run_command(
-        "samtools sort -@ {0} {1} -o {1} && samtools index -@ {0} -c {1}"
-        "".format(processes, pofo_tagged_cram_file),
-    )
-    run_command("rm {}*".format(out_prefix + "_Temp"))
+    with Pool(processes=processes) as pool:
+        pool.starmap(alignment_writer, [(bam_file, chrom, reads_hap, chrom_hp_origin, chrom_prefix, args.mapping_quality, args.include_supplementary) for chrom in list(bam_chroms) + ["*"]])
 
+    # combine the PofO tagged CRAM file and sort it, write index
+    split_process = processes // 2 if processes > 1 else 1
+    run_command(f"samtools merge -u --threads {split_process} - {chrom_prefix}*.bam --no-PG | samtools sort -@ {split_process} -m 2G -o {pofo_tagged_cram_file} --write-index --reference {reference} -O cram")
+
+    if args.clean:
+        run_command("rm {}*bam".format(chrom_prefix))
+
+    logger.debug("writing PofO scores to output file")
     write_scores(out_prefix, chrom_hp_origin)
 
     if not args.include_all_variants:
