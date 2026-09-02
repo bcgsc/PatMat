@@ -13,7 +13,8 @@ whatshap = "2.3"
 tqdm = "4.67.1"
 modbampy = "0.10.0"
 pytabix = "0.1"
-logzero
+logzero = ">=1.7.0"
+dill = "0.4.1"
 
 [tool.poetry.group.dev.dependencies]
 pytest = "^7.0.0"
