@@ -38,7 +38,7 @@ def get_block(
             if line.startswith("#"):
                 continue
             line = line.rstrip().split("\t")
-            if line[0] != chrom or "|" not in line[9].split(":")[0]:
+            if (chrom != "" and line[0] != chrom) or "|" not in line[9].split(":")[0]:
                 continue
             key, pos = extract_blocks(line)
             blocks_dict[key].add(pos)
@@ -352,14 +352,14 @@ def pofo_sv_write(
             )
 
 
-def write_sam_phase(
+def write_bam_phase(
     in_file: str,
     out_file: str,
     reads_hap: Dict[Tuple[str, str], int],
     mapping_quality: int,
     include_supplementary: bool,
 ) -> None:
-    """Write SAM/BAM file with haplotype tags based on read assignments.
+    """Write BAM file with haplotype tags based on read assignments.
 
     Args:
         in_file: Input SAM/BAM file path
@@ -368,35 +368,24 @@ def write_sam_phase(
         mapping_quality: Minimum mapping quality threshold
         include_supplementary: Whether to include supplementary alignments
     """
-    out_nonpofo_bam = gzip.open(out_file, "wb")
-    with openfile(in_file) as sf:
-        for line in sf:
-            if line.startswith(("@HD", "@SQ", "@RG")):
-                out_nonpofo_bam.write(line.encode())
+    with pysam.AlignmentFile(in_file, "rb") as bam, pysam.AlignmentFile(
+        out_file, "wb", template=bam
+    ) as outfile:
+        for read in bam:
+            # TODO check if header needs filtering or not
+
+            # look for unpaired reads that map to region and pass quality filters
+            if (
+                read.cigarstring not in ["0", "16", "2048", "2064"]
+                or read.mapping_quality < mapping_quality
+                or (read.is_supplementary and not include_supplementary)
+            ):
                 continue
-            elif line.startswith(("@")):
-                continue
-            line = line.rstrip().split("\t")
-            out_read = "\t".join(line) + "\n"
-            if int(line[4]) < mapping_quality or line[1] not in [
-                "0",
-                "16",
-                "2048",
-                "2064",
-            ]:
-                continue
-            elif not include_supplementary and line[1] in ["2048", "2064"]:
-                continue
-            elif (line[2], line[0]) in reads_hap:
-                out_read = (
-                    "\t".join(line)
-                    + "\t"
-                    + "HP:i:"
-                    + str(reads_hap[(line[2], line[0])])
-                    + "\n"
-                )
-                out_nonpofo_bam.write(out_read.encode())
-    out_nonpofo_bam.close()
+
+            elif (read.reference_name, read.query_name) in reads_hap:
+                read.set_tag("HP", reads_hap[(read.reference_name, read.query_name)], value_type='i')
+
+            outfile.write(read)
 
 
 def alignment_writer(
