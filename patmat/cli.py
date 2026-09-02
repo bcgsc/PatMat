@@ -226,48 +226,20 @@ def main(raw_arguments: typing.Optional[typing.List[str]] = None) -> None:
     temp_DMR_file = out_prefix + "_temp_knownDMR.tsv"
     write_merged_dmr_regions(known_dmr, temp_DMR_file)
 
-    temp_non_fomo_dmr_bam_file = out_prefix + "_Temp-NonPofO_dmr.bam"
-    if not os.path.exists(temp_non_fomo_dmr_bam_file):
-        temp_at_DMRs_file = out_prefix + "_TempAtDMRs.sam.gz"
-        run_command(
-            f"time samtools view -h --remove-tag HP,PS -@ {processes} "
-            f"--regions-file {temp_DMR_file} {bam_file}"
-            f" | sed '/^@PG/d' | gzip > {temp_at_DMRs_file}"
-        )
-        if args.clean:
-            run_command("rm {}*".format(out_prefix + "_temp"))
-
-        temp_non_pofo_dmr_file = out_prefix + "_Temp-NonPofO_dmr.sam.gz"
-        logger.debug(f"Writing phased SAM file to {temp_non_pofo_dmr_file}")
-        write_sam_phase(
-            temp_at_DMRs_file,
-            temp_non_pofo_dmr_file,
-            reads_hap,
-            args.mapping_quality,
-            args.include_supplementary,
-        )
-
-        temp_non_fomo_dmr_bam_file = out_prefix + "_Temp-NonPofO_dmr.bam"
-        run_command(
-            "time gunzip -c {0} | samtools sort -@ {1} -o {2} --write-index".format(
-                temp_non_pofo_dmr_file, processes, temp_non_fomo_dmr_bam_file
-            ),
-        )
-
     # new version
-    temp_non_fomo_dmr_tagged_bam = out_prefix + "_Temp-NonPofO_dmr2-tagged.bam"
-    if not os.path.exists(temp_non_fomo_dmr_tagged_bam):
-        temp_non_fomo_dmr_bam_file2 = out_prefix + "_Temp-NonPofO_dmr2.bam"
+    temp_non_pofo_dmr_bam_file = out_prefix + "_Temp-NonPofO_dmr.bam"
+    if not os.path.exists(temp_non_pofo_dmr_bam_file):
+        temp_non_pofo_temp_bam_file = out_prefix + "_Temp-NonPofO_dmr_temp.bam"
         run_command(
             f"time samtools view -h --remove-tag HP,PS -@ {processes} "
             f"--regions-file {temp_DMR_file} {bam_file} "
-            f"--bam -o {temp_non_fomo_dmr_bam_file2}"
+            f"--bam -o {temp_non_pofo_temp_bam_file}"
         )
 
-        logger.debug(f"Writing phased BAM file to {temp_non_fomo_dmr_tagged_bam}")
+        logger.debug(f"Writing phased BAM file to {temp_non_pofo_dmr_bam_file}")
         write_bam_phase(
-            temp_non_fomo_dmr_bam_file2,
-            temp_non_fomo_dmr_tagged_bam,
+            temp_non_pofo_temp_bam_file,
+            temp_non_pofo_dmr_bam_file,
             reads_hap,
             args.mapping_quality,
             args.include_supplementary,
@@ -328,38 +300,39 @@ def main(raw_arguments: typing.Optional[typing.List[str]] = None) -> None:
                 hap_ratio,
             )
 
-    print("############ Preparing PofO Tagged Alignment File #############")
-    logger.debug(
-        "Preparing PofO tagged alignment file. This may take a while, especially for large BAM files."
-    )
-    pofo_tagged_cram_file = out_prefix + "_PofO_Tagged.cram"
-    chrom_prefix = out_prefix + "_PofO_Tagged"
+    if args.output_pofo_tagged_cram:
+        print("############ Preparing PofO Tagged Alignment File #############")
+        logger.debug(
+            "Preparing PofO tagged alignment file. This may take a while, especially for large BAM files."
+        )
+        pofo_tagged_cram_file = out_prefix + "_PofO_Tagged.cram"
+        chrom_prefix = out_prefix + "_PofO_Tagged"
 
-    with Pool(processes=processes) as pool:
-        pool.starmap(
-            alignment_writer,
-            [
-                (
-                    bam_file,
-                    chrom,
-                    reads_hap,
-                    chrom_hp_origin,
-                    chrom_prefix,
-                    args.mapping_quality,
-                    args.include_supplementary,
-                )
-                for chrom in list(bam_chroms) + ["*"]
-            ],
+        with Pool(processes=processes) as pool:
+            pool.starmap(
+                alignment_writer,
+                [
+                    (
+                        bam_file,
+                        chrom,
+                        reads_hap,
+                        chrom_hp_origin,
+                        chrom_prefix,
+                        args.mapping_quality,
+                        args.include_supplementary,
+                    )
+                    for chrom in list(bam_chroms) + ["*"]
+                ],
+            )
+
+        # combine the PofO tagged CRAM file and sort it, write index
+        split_process = processes // 2 if processes > 1 else 1
+        run_command(
+            f"samtools merge -u --threads {split_process} - {chrom_prefix}*.bam --no-PG | samtools sort -@ {split_process} -m 2G -o {pofo_tagged_cram_file} --write-index --reference {reference} -O cram"
         )
 
-    # combine the PofO tagged CRAM file and sort it, write index
-    split_process = processes // 2 if processes > 1 else 1
-    run_command(
-        f"samtools merge -u --threads {split_process} - {chrom_prefix}*.bam --no-PG | samtools sort -@ {split_process} -m 2G -o {pofo_tagged_cram_file} --write-index --reference {reference} -O cram"
-    )
-
-    if args.clean:
-        run_command("rm {}*bam".format(chrom_prefix))
+        if args.clean:
+            run_command("rm {}*bam".format(chrom_prefix))
 
     logger.debug("writing PofO scores to output file")
     write_scores(out_prefix, chrom_hp_origin)
@@ -806,6 +779,11 @@ def _parse_arguments(raw_arguments: typing.List[str]) -> argparse.Namespace:
         dest="clean",
         action="store_false",
         help="Enable verbose output.",
+    )
+    optional.add_argument(
+        "--output_pofo_tagged_cram",
+        action="store_true",
+        help="If selected, a PofO tagged alignment file will be generated. "
     )
     optional = parser.add_argument_group("Help and version options")
     optional.add_argument(
