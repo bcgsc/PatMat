@@ -312,6 +312,7 @@ def write_per_read_variant_file(
     """
     outfile = open(out_file, "w")
     feed_list = vcf_dict.get(chrom, [])
+    max_processes = 16 # limit the maximum number of parallel processes for memory usage
 
     # TODO: is this really necessary? only getting the count
     # does it break if bam_file has no alignments? do we see that?
@@ -321,7 +322,7 @@ def write_per_read_variant_file(
         feed_list = sorted(feed_list, key=lambda x: x[1])
         vcf_info_list = [list(feed_list)[x : x + chunk] for x in range(0, len(feed_list), chunk)]
 
-        p = mp.Pool(processes)
+        p = mp.Pool(min(processes, max_processes))
         results = p.starmap(
             get_variant_info,
             list(
