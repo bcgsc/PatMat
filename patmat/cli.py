@@ -47,7 +47,6 @@ from patmat.core.phase_processing import (
     alignment_writer,
     pofo_sv_write,
     write_bam_phase,
-    write_sam_phase,
 )
 from patmat.core.subprocess_calls import bgzip_and_tabix, run_command
 from patmat.core.variant_assignment import process_variant_assignments
@@ -208,10 +207,10 @@ def main(raw_arguments: typing.Optional[typing.List[str]] = None) -> None:
                         phase_block_stat,
                         blocks_dict,
                     )
-                if args.clean:
-                    os.remove(read_info_file)
+            if args.clean:
+                os.remove(read_info_file)
 
-                per_var_info.clear()
+            per_var_info.clear()
         logger.debug(
             "completed processing all chromosomes for re-assignment of variants and building reads haplotype information."
         )
@@ -231,7 +230,7 @@ def main(raw_arguments: typing.Optional[typing.List[str]] = None) -> None:
     if not os.path.exists(temp_non_pofo_dmr_bam_file):
         temp_non_pofo_temp_bam_file = out_prefix + "_Temp-NonPofO_dmr_temp.bam"
         run_command(
-            f"time samtools view -h --remove-tag HP,PS -@ {processes} "
+            f"samtools view -h --remove-tag HP,PS -@ {processes} "
             f"--regions-file {temp_DMR_file} {bam_file} "
             f"--bam -o {temp_non_pofo_temp_bam_file}"
         )
