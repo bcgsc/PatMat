@@ -3,6 +3,7 @@ import os
 import warnings
 from collections import defaultdict
 from typing import DefaultDict, Dict, List, Optional, Set, TextIO, Tuple, Union
+from logzero import logger
 
 import pysam
 
@@ -365,10 +366,9 @@ def write_bam_phase(
     ):
         for read in bam:
             # TODO check if header needs filtering or not
-
             # look for unpaired reads that map to region and pass quality filters
             if (
-                read.cigarstring not in ["0", "16", "2048", "2064"]
+                read.flag not in [0, 16, 2048, 2064]
                 or read.mapping_quality < mapping_quality
                 or (read.is_supplementary and not include_supplementary)
             ):
@@ -380,6 +380,8 @@ def write_bam_phase(
                 )
 
             outfile.write(read)
+    logger.debug(f"Indexing BAM file {out_file}...")
+    pysam.index(out_file)
 
 
 def alignment_writer(
