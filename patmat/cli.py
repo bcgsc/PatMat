@@ -25,13 +25,15 @@ __copyright__ = "Copyright (C) 2022, " + __author__
 __license__ = "GPLv3"
 
 import argparse
+from multiprocessing import Pool
 import os
 import sys
 import typing
 import warnings
 
-import pysam
+import dill
 import tabix
+from logzero import DEBUG, INFO, logger
 
 from patmat.core.allele_processing import process_variant
 from patmat.core.haplotype import (
@@ -44,7 +46,7 @@ from patmat.core.methylation import PofO_dmr, out_freq_methbam, pofo_final_dict
 from patmat.core.phase_processing import (
     alignment_writer,
     pofo_sv_write,
-    write_sam_phase,
+    write_bam_phase,
 )
 from patmat.core.subprocess_calls import bgzip_and_tabix, run_command
 from patmat.core.variant_assignment import process_variant_assignments
@@ -56,6 +58,8 @@ from patmat.io.bam import get_chroms_from_bam
 from patmat.io.file_utils import openfile
 from patmat.io.vcf import get_chroms_from_vcf
 from patmat.io.write import write_merged_dmr_regions, write_scores
+
+DMA_SCRIPT = os.path.join(os.path.dirname(os.path.realpath(__file__)), "DMA_UsingDSS.R")
 
 
 def out_pofo_freq(hp_fre, chrom, output):
@@ -80,6 +84,8 @@ def out_pofo_freq(hp_fre, chrom, output):
 
 def main(raw_arguments: typing.Optional[typing.List[str]] = None) -> None:
     args = _parse_arguments(raw_arguments or sys.argv[1:])
+    logger.setLevel(DEBUG if args.verbose else INFO)
+
     """
     The main function that uses user's inputs and other functions to phase and
     assign PofO to variants and methylation.
@@ -99,138 +105,173 @@ def main(raw_arguments: typing.Optional[typing.List[str]] = None) -> None:
     known_dmr = os.path.abspath(args.known_dmr)
 
     if not os.path.isfile(vcf + ".tbi"):
-        raise Exception("It seems that vcf file " "is not index by tabix.")
+        raise Exception(f"It seems that vcf file {vcf} is not index by tabix.")
     vcf_tb = tabix.open(vcf)
 
     if args.black_list is not None:
         sites_to_ignore = build_sites_to_ignore(vcf, args.black_list)
 
     chroms = get_chroms_from_vcf(vcf)
-    bam_choms = get_chroms_from_bam(bam_file)
+    bam_chroms = get_chroms_from_bam(bam_file)
 
+    # STAGE 1 get strandseq phase information from bam file  and phase the heterozygous variant events in the vcf
     reads_hap = dict()
     re_assignment_vars = dict()
-    for chrom in sorted(chroms.keys()):
-        print("#############  Processing chromosome {}  #############".format(chrom))
+    cache_path = out_prefix + "_re_assignment_vars.pkl"
+    reads_cache_path = out_prefix + "_reads_cache.pkl"
+    if cache_path and os.path.isfile(cache_path):
+        logger.debug(f"Loading cached re-assignment variables from {cache_path}")
+        with open(cache_path, "rb") as fh:
+            re_assignment_vars = dill.load(fh)
+    if reads_cache_path and os.path.isfile(reads_cache_path):
+        logger.debug(f"Loading cached reads haplotype information from {reads_cache_path}")
+        with open(reads_cache_path, "rb") as fh:
+            reads_hap = dill.load(fh)
 
-        final_dict, strand_phased_vars, phase_block_stat, blocks_dict = (
-            process_strand_seq_vcf(
-                vcf,
-                chrom,
-                args.strand_vcf,
-                args.phased,
-                args.include_all_variants,
-                args.ignore_blocks_single,
-            )
+    else:  # If cache files do not exist, process the chromosomes and build the necessary data structures
+        logger.debug(f"loading strandseq info from {vcf}")
+
+        # TODO update strand_phased_vars to be split by chromosome?
+        final_dict, strand_phased_vars, phase_block_stat, blocks_dict = process_strand_seq_vcf(
+            vcf,
+            "",  # all chroms
+            args.strand_vcf,
+            args.phased,
+            args.include_all_variants,
+            args.ignore_blocks_single,
         )
 
-        if strand_phased_vars == 0:
-            warnings.warn(f"No phased strand-seq variant for {chrom}, skipping it.")
-            continue
+        for chrom in sorted(chroms.keys()):
+            print("#############  Processing chromosome {}  #############".format(chrom))
 
-        read_info_file = out_prefix + "_temp_VarReadinfo_" + chrom + ".tsv"
-        write_per_read_variant_file(
-            final_dict,
-            bam_file,
-            chunk,
-            processes,
-            read_info_file,
-            args.mapping_quality,
-            args.include_supplementary,
-        )
-        read_dict_HP_temp = build_read_dict_HP_temp(read_info_file)
-        if not read_dict_HP_temp:
-            warnings.warn("No phased read for {}." " Skipping it.".format(chrom))
-            continue
+            logger.debug(f"Processing chromosome {chrom}")
 
-        per_var_info, read_dict_HP_temp_reass = update_per_var_info(
-            hap_ratio,
-            min_variant,
-            read_info_file,
-            read_dict_HP_temp,
-        )
-
-        add_reads_hap(hap_ratio, min_variant, reads_hap, read_dict_HP_temp_reass)
-
-        variant_dict_HP = build_variant_dict_HP(reads_hap, read_info_file, per_var_info)
-
-        records_chrom = vcf_tb.query(chrom, 0, chroms[chrom] + 1)
-        for line in records_chrom:
-            format_values = dict(zip(line[8].split(":"), line[9].split(":")))
-            if "PS" in format_values:
-                del format_values["PS"]
-
-            if not args.include_all_variants and line[6] not in ["PASS", "."]:
+            if strand_phased_vars == 0:
+                logger.warning(f"No phased strand-seq variant for {chrom}, skipping it.")
                 continue
-            if format_values["GT"].startswith(
-                ("0/1", "1/0", "0|1", "1|0", "1/2", "1|2", "2/1", "2|1")
-            ):
-                re_assignment_vars[tuple(line[0:2])] = process_variant(
-                    line,
-                    format_values,
-                    variant_dict_HP,
-                    per_var_info,
-                    min_read_reassignment,
-                    phase_block_stat,
-                    blocks_dict,
-                )
-        os.remove(read_info_file)
 
-        per_var_info.clear()
+            read_info_file = out_prefix + "_temp_VarReadinfo_" + chrom + ".tsv"
+            logger.debug(f"writing per-read variant file to {read_info_file}")
+            write_per_read_variant_file(
+                final_dict,
+                bam_file,
+                chunk,
+                processes,
+                read_info_file,
+                args.mapping_quality,
+                args.include_supplementary,
+                chrom,
+            )
+            logger.debug(f"Read info file for chromosome {chrom} written to {read_info_file}")
 
+            read_dict_HP_temp = build_read_dict_HP_temp(read_info_file)
+            if not read_dict_HP_temp:
+                logger.warning(f"No phased read for {chrom}. Skipping it.")
+                continue
+
+            logger.debug(
+                f"Update per-variant information and reassign read counts for chromosome {chrom}."
+            )
+            per_var_info, read_dict_HP_temp_reass = update_per_var_info(
+                hap_ratio,
+                min_variant,
+                read_info_file,
+                read_dict_HP_temp,
+            )
+            read_dict_HP_temp.clear()
+
+            logger.debug("updating reads haplotype information")
+            add_reads_hap(hap_ratio, min_variant, reads_hap, read_dict_HP_temp_reass)
+            # re_assignment_vars[chrom] = read_dict_HP_temp_reass # for debugging only
+
+            variant_dict_HP = build_variant_dict_HP(reads_hap, read_info_file, per_var_info)
+
+            logger.debug(f"Building variant dictionary for chromosome {chrom}.")
+            records_chrom = vcf_tb.query(chrom, 0, chroms[chrom] + 1)
+            for line in records_chrom:
+                format_values = dict(zip(line[8].split(":"), line[9].split(":")))
+                if "PS" in format_values:
+                    del format_values["PS"]
+
+                if not args.include_all_variants and line[6] not in ["PASS", "."]:
+                    continue
+                if format_values["GT"].startswith(
+                    ("0/1", "1/0", "0|1", "1|0", "1/2", "1|2", "2/1", "2|1")
+                ):
+                    re_assignment_vars[tuple(line[0:2])] = process_variant(
+                        line,
+                        format_values,
+                        variant_dict_HP,
+                        per_var_info,
+                        min_read_reassignment,
+                        phase_block_stat,
+                        blocks_dict,
+                    )
+            if args.clean:
+                os.remove(read_info_file)
+
+            per_var_info.clear()
+        logger.debug(
+            "completed processing all chromosomes for re-assignment of variants and building reads haplotype information."
+        )
+
+        # Save the updated cache files after processing all chromosomes
+        with open(cache_path, "wb") as fh:
+            dill.dump(re_assignment_vars, fh)
+        with open(reads_cache_path, "wb") as fh:
+            dill.dump(reads_hap, fh)
+
+    logger.debug("writing merged known DMR regions to temporary file")
     temp_DMR_file = out_prefix + "_temp_knownDMR.tsv"
     write_merged_dmr_regions(known_dmr, temp_DMR_file)
 
-    temp_at_DMRs_file = out_prefix + "_TempAtDMRs.sam.gz"
-    run_command(
-        "samtools view -h --remove-tag HP,PS -@ {} "
-        "--regions-file {} {}"
-        " | sed '/^@PG/d' | gzip > {}".format(
-            processes, temp_DMR_file, bam_file, temp_at_DMRs_file
+    # new version
+    temp_non_pofo_dmr_bam_file = out_prefix + "_Temp-NonPofO_dmr.bam"
+    if not os.path.exists(temp_non_pofo_dmr_bam_file):
+        temp_non_pofo_temp_bam_file = out_prefix + "_Temp-NonPofO_dmr_temp.bam"
+        run_command(
+            f"samtools view -h --remove-tag HP,PS -@ {processes} "
+            f"--regions-file {temp_DMR_file} {bam_file} "
+            f"--bam -o {temp_non_pofo_temp_bam_file}"
         )
-    )
-    run_command("rm {}*".format(out_prefix + "_temp"))
 
-    temp_non_pofo_dmr_file = out_prefix + "_Temp-NonPofO_dmr.sam.gz"
-    write_sam_phase(
-        temp_at_DMRs_file,
-        temp_non_pofo_dmr_file,
-        reads_hap,
-        args.mapping_quality,
-        args.include_supplementary,
-    )
+        logger.debug(f"Writing phased BAM file to {temp_non_pofo_dmr_bam_file}")
+        write_bam_phase(
+            temp_non_pofo_temp_bam_file,
+            temp_non_pofo_dmr_bam_file,
+            reads_hap,
+            args.mapping_quality,
+            args.include_supplementary,
+        )
+        logger.debug("Finished writing phased BAM file.")
 
-    temp_non_fomo_dmr_bam_file = out_prefix + "_Temp-NonPofO_dmr.bam"
-    run_command(
-        "gunzip -c {0} | samtools sort -@ {1} -o {2} && "
-        "samtools index -@ {1} {2}".format(
-            temp_non_pofo_dmr_file, processes, temp_non_fomo_dmr_bam_file
-        ),
-    )
+    # STAGE 3: Extract methylation frequency at known DMRs and run DSS to find differentially methylated CpGs between haplotypes
     out_freqhp1 = out_prefix + "_Temp_NonPofO_HP1-HP2_MethylationHP1.tsv"
     out_freqhp2 = out_prefix + "_Temp_NonPofO_HP1-HP2_MethylationHP2.tsv"
-    out_freq_methbam(
-        out_prefix,
-        processes,
-        reference,
-        args.pacbio,
-    )
+    if not os.path.exists(out_freqhp1) or not os.path.exists(out_freqhp2):
+        out_freq_methbam(
+            out_prefix,
+            processes,
+            reference,
+            args.pacbio,
+        )
 
-    run_command(
-        "{} {} {} {} {} {} {} {} {} {} {}".format(
-            "Rscript",
-            os.path.join(os.path.dirname(os.path.realpath(__file__)), "DMA_UsingDSS.R"),
-            out_freqhp1,
-            out_freqhp2,
-            out_prefix + "_Temp",
-            args.equal_disp,
-            args.smoothing_flag,
-            args.smoothing_span,
-            args.delta_cutoff,
-            args.pvalue,
-            dss_processes,
-        ),
-    )
+    DMLfile = out_prefix + "_Temp_DMLtest.tsv"
+    callDMLfile = out_prefix + "_Temp_callDML.tsv"
+    if not os.path.exists(DMLfile) or not os.path.exists(callDMLfile):
+        run_command(
+            f"""Rscript {DMA_SCRIPT} \
+                {out_freqhp1} \
+                {out_freqhp2} \
+                {out_prefix}_Temp \
+                {args.equal_disp} \
+                {args.smoothing_flag} \
+                {args.smoothing_span} \
+                {args.delta_cutoff} \
+                {args.pvalue} \
+                {dss_processes}"""
+        )
+
     bgzip_and_tabix(out_prefix + "_Temp_DMLtest.tsv")
     bgzip_and_tabix(out_prefix + "_Temp_callDML.tsv")
 
@@ -238,12 +279,14 @@ def main(raw_arguments: typing.Optional[typing.List[str]] = None) -> None:
     chrom_hp_origin = pofo_final_dict(chrom_hp_origin_count, args.min_pofo_score)
 
     print("################## Assigning PofO to Variants ##################")
+    logger.debug("Assigning PofO to variants")
     info_out_dict = process_variant_assignments(
         vcf, out_prefix, re_assignment_vars, chrom_hp_origin
     )
 
     if args.sv_vcf is not None:
         print("################## Assigning PofO to SVs ##################")
+        logger.debug("Assigning PofO to SVs")
         all_sv_files = args.sv_vcf
         for sv_file in all_sv_files:
             pofo_sv_write(
@@ -256,36 +299,41 @@ def main(raw_arguments: typing.Optional[typing.List[str]] = None) -> None:
                 hap_ratio,
             )
 
-    print("############ Preparing PofO Tagged Alignment File #############")
-    pofo_tagged_cram_file = out_prefix + "_PofO_Tagged.cram"
-    with pysam.AlignmentFile(bam_file, "rb") as infile_bam:
-        cramHeader = infile_bam.header.to_dict()
-        if "PG" in cramHeader:
-            cramHeader = cramHeader.pop("PG")
-        with pysam.AlignmentFile(
-            pofo_tagged_cram_file,
-            "wc",
-            template=infile_bam,
-            header=cramHeader,
-            reference_filename=reference,
-        ) as outfile_bam:
-            for chrom in list(bam_choms) + ["*"]:
-                alignment_writer(
-                    infile_bam,
-                    chrom,
-                    reads_hap,
-                    chrom_hp_origin,
-                    outfile_bam,
-                    args.mapping_quality,
-                    args.include_supplementary,
-                )
+    if args.output_pofo_tagged_cram:
+        print("############ Preparing PofO Tagged Alignment File #############")
+        logger.debug(
+            "Preparing PofO tagged alignment file. This may take a while, especially for large BAM files."
+        )
+        pofo_tagged_cram_file = out_prefix + "_PofO_Tagged.cram"
+        chrom_prefix = out_prefix + "_PofO_Tagged"
 
-    run_command(
-        "samtools sort -@ {0} {1} -o {1} && samtools index -@ {0} -c {1}"
-        "".format(processes, pofo_tagged_cram_file),
-    )
-    run_command("rm {}*".format(out_prefix + "_Temp"))
+        with Pool(processes=processes) as pool:
+            pool.starmap(
+                alignment_writer,
+                [
+                    (
+                        bam_file,
+                        chrom,
+                        reads_hap,
+                        chrom_hp_origin,
+                        chrom_prefix,
+                        args.mapping_quality,
+                        args.include_supplementary,
+                    )
+                    for chrom in list(bam_chroms) + ["*"]
+                ],
+            )
 
+        # combine the PofO tagged CRAM file and sort it, write index
+        split_process = processes // 2 if processes > 1 else 1
+        run_command(
+            f"samtools merge -u --threads {split_process} - {chrom_prefix}*.bam --no-PG | samtools sort -@ {split_process} -m 2G -o {pofo_tagged_cram_file} --write-index --reference {reference} -O cram"
+        )
+
+        if args.clean:
+            run_command("rm {}*bam".format(chrom_prefix))
+
+    logger.debug("writing PofO scores to output file")
     write_scores(out_prefix, chrom_hp_origin)
 
     if not args.include_all_variants:
@@ -295,10 +343,7 @@ def main(raw_arguments: typing.Optional[typing.List[str]] = None) -> None:
         )
     else:
         print("Per chromosome info for the variants in the input vcf file:")
-    print(
-        "chrom\tall_het_snvs\tall_het_indels\t"
-        "pofo_assigned_het_snvs\tpofo_assigned_het_indels"
-    )
+    print("chrom\tall_het_snvs\tall_het_indels\tpofo_assigned_het_snvs\tpofo_assigned_het_indels")
     for key, val in info_out_dict.items():
         print(
             "\t".join(
@@ -367,7 +412,7 @@ def _parse_arguments(raw_arguments: typing.List[str]) -> argparse.Namespace:
         action="store",
         type=str,
         required=True,
-        help="The path to the coordinate sorted bam file with methylation" " tag.",
+        help="The path to the coordinate sorted bam file with methylation tag.",
     )
     required.add_argument(
         "--output",
@@ -375,10 +420,7 @@ def _parse_arguments(raw_arguments: typing.List[str]) -> argparse.Namespace:
         action="store",
         type=str,
         required=True,
-        help=(
-            "The path to directory and prefix to save "
-            "files. e.g path/to/directory/prefix"
-        ),
+        help=("The path to directory and prefix to save files. e.g path/to/directory/prefix"),
     )
     required.add_argument(
         "--vcf",
@@ -569,8 +611,7 @@ def _parse_arguments(raw_arguments: typing.List[str]) -> argparse.Namespace:
         required=False,
         default=2,
         help=(
-            "Minimum number of reads to support a variant"
-            " to assign to each haplotype. Default= 2"
+            "Minimum number of reads to support a variant to assign to each haplotype. Default= 2"
         ),
     )
     optional.add_argument(
@@ -680,7 +721,7 @@ def _parse_arguments(raw_arguments: typing.List[str]) -> argparse.Namespace:
         type=int,
         default=500,
         required=False,
-        help=("The size of smoothing window, in " "basepairs. Default is 500."),
+        help=("The size of smoothing window, in basepairs. Default is 500."),
     )
     optional.add_argument(
         "--smoothing_flag",
@@ -726,6 +767,22 @@ def _parse_arguments(raw_arguments: typing.List[str]) -> argparse.Namespace:
         " is not enough memory, specify less number processes"
         " using this flag for DSS to allocate available memory "
         "for less processes.",
+    )
+    optional.add_argument(
+        "--verbose",
+        action="store_true",
+        help="Enable verbose output.",
+    )
+    optional.add_argument(
+        "--no_clean",
+        dest="clean",
+        action="store_false",
+        help="Do not clean intermediate files.",
+    )
+    optional.add_argument(
+        "--output_pofo_tagged_cram",
+        action="store_true",
+        help="If selected, a PofO tagged alignment file will be generated. "
     )
     optional = parser.add_argument_group("Help and version options")
     optional.add_argument(

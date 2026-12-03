@@ -113,9 +113,7 @@ def write_scores(
                 # Calculate and write scores
                 pofo_score = round(score[1] / (score[1] + score[2]), 5)
                 scores = "\t".join(map(str, score[1:]))
-                out_scores.write(
-                    f"{chrom}\t{origin_hp1}\t{origin_hp2}\t{pofo_score}\t" f"{scores}\n"
-                )
+                out_scores.write(f"{chrom}\t{origin_hp1}\t{origin_hp2}\t{pofo_score}\t{scores}\n")
 
 
 def format_origins(origin: str) -> Tuple[str, str]:

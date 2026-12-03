@@ -1,5 +1,5 @@
 from collections import defaultdict
-from typing import DefaultDict, Dict, Iterator, Set, Tuple
+from typing import DefaultDict, Dict, Iterator, Tuple
 
 
 def read_info_iter(read_info_file: str) -> Iterator[Tuple[list, list, Tuple[str, str]]]:
@@ -36,15 +36,24 @@ def build_read_dict_HP_temp(
         Nested defaultdict mapping (chrom, read_id) -> haplotype -> count
     """
     read_dict_HP_temp = defaultdict(lambda: defaultdict(int))
+    supplemental_dict_HP = defaultdict(lambda: defaultdict(int))
     added_prim_read = set()
+    supplementary_reads = set()
     for line, read_info, read_key in read_info_iter(read_info_file):
         if read_info[-1] != "NA":
             if read_info[1] in ["0", "16"]:
                 read_dict_HP_temp[read_key][read_info[-1]] += 1
                 added_prim_read.add(read_info[0])
-    for line, read_info, read_key in read_info_iter(read_info_file):
-        if read_info[-1] != "NA" and read_info[0] not in added_prim_read:
-            read_dict_HP_temp[read_key][read_info[-1]] += 1
+            else:
+                supplemental_dict_HP[read_key][read_info[-1]] += 1
+                supplementary_reads.add(read_info[0])
+
+            chrom = read_key[0]  # assume chrom is the same for all reads in the file
+
+    for key in supplementary_reads - added_prim_read:
+        key = (chrom, key)
+        read_dict_HP_temp[key] = supplemental_dict_HP[key]
+
     return read_dict_HP_temp
 
 
@@ -114,7 +123,7 @@ def update_per_var_info(
     DefaultDict[Tuple[str, str], DefaultDict[str, int]],
     DefaultDict[Tuple[str, str], DefaultDict[str, int]],
 ]:
-    """Update per-variant information and reassign read counts.
+    """Update per-variant information and reassign read counts based on haplotype assignments.
 
     Args:
         hap_ratio: Minimum ratio threshold for haplotype assignment

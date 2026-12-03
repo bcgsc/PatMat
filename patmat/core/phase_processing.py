@@ -3,6 +3,7 @@ import os
 import warnings
 from collections import defaultdict
 from typing import DefaultDict, Dict, List, Optional, Set, TextIO, Tuple, Union
+from logzero import logger
 
 import pysam
 
@@ -38,7 +39,7 @@ def get_block(
             if line.startswith("#"):
                 continue
             line = line.rstrip().split("\t")
-            if line[0] != chrom or "|" not in line[9].split(":")[0]:
+            if (chrom != "" and line[0] != chrom) or "|" not in line[9].split(":")[0]:
                 continue
             key, pos = extract_blocks(line)
             blocks_dict[key].add(pos)
@@ -186,12 +187,7 @@ def write_sv_line(
     for pattern in replace_patterns:
         value_string = value_string.replace(pattern[0], pattern[1])
 
-    line_out = (
-        line[0:8]
-        + [":".join(format_values.keys())]
-        + [value_string]
-        + additional_values
-    )
+    line_out = line[0:8] + [":".join(format_values.keys())] + [value_string] + additional_values
     sv_assignment_file.write("\t".join(line_out[0:-4]) + "\n")
     sv_assignment_info_file.write("\t".join(line_out) + "\n")
 
@@ -256,9 +252,7 @@ def pofo_sv_write(
 
             elif chromosome in chrom_hp_origin:
                 if gt in ["0/1", "1/0", "0|1", "1|0"] and "RNAMES=" in line[7]:
-                    hp_counts = count_reads_haplotypes(
-                        chromosome, reads_hap, read_column=line[7]
-                    )
+                    hp_counts = count_reads_haplotypes(chromosome, reads_hap, read_column=line[7])
                     haplotype = determine_haplotype_from_counts(
                         hp_counts, hapratio, min_read_reassignment
                     )
@@ -318,9 +312,7 @@ def pofo_sv_write(
                     additional_values = ["NA"] * 4
             else:
                 if gt in ["0/1", "1/0", "0|1", "1|0"] and "RNAMES=" in line[7]:
-                    hp_counts = count_reads_haplotypes(
-                        chromosome, reads_hap, read_column=line[7]
-                    )
+                    hp_counts = count_reads_haplotypes(chromosome, reads_hap, read_column=line[7])
                     haplotype = determine_haplotype_from_counts(
                         hp_counts, hapratio, min_read_reassignment
                     )
@@ -352,14 +344,14 @@ def pofo_sv_write(
             )
 
 
-def write_sam_phase(
+def write_bam_phase(
     in_file: str,
     out_file: str,
     reads_hap: Dict[Tuple[str, str], int],
     mapping_quality: int,
     include_supplementary: bool,
 ) -> None:
-    """Write SAM/BAM file with haplotype tags based on read assignments.
+    """Write BAM file with haplotype tags based on read assignments.
 
     Args:
         in_file: Input SAM/BAM file path
@@ -368,43 +360,36 @@ def write_sam_phase(
         mapping_quality: Minimum mapping quality threshold
         include_supplementary: Whether to include supplementary alignments
     """
-    out_nonpofo_bam = gzip.open(out_file, "wb")
-    with openfile(in_file) as sf:
-        for line in sf:
-            if line.startswith(("@HD", "@SQ", "@RG")):
-                out_nonpofo_bam.write(line.encode())
+    with (
+        pysam.AlignmentFile(in_file, "rb") as bam,
+        pysam.AlignmentFile(out_file, "wb", template=bam) as outfile,
+    ):
+        for read in bam:
+            # TODO check if header needs filtering or not
+            # look for unpaired reads that map to region and pass quality filters
+            if (
+                read.flag not in [0, 16, 2048, 2064]
+                or read.mapping_quality < mapping_quality
+                or (read.is_supplementary and not include_supplementary)
+            ):
                 continue
-            elif line.startswith(("@")):
-                continue
-            line = line.rstrip().split("\t")
-            out_read = "\t".join(line) + "\n"
-            if int(line[4]) < mapping_quality or line[1] not in [
-                "0",
-                "16",
-                "2048",
-                "2064",
-            ]:
-                continue
-            elif not include_supplementary and line[1] in ["2048", "2064"]:
-                continue
-            elif (line[2], line[0]) in reads_hap:
-                out_read = (
-                    "\t".join(line)
-                    + "\t"
-                    + "HP:i:"
-                    + str(reads_hap[(line[2], line[0])])
-                    + "\n"
+
+            elif (read.reference_name, read.query_name) in reads_hap:
+                read.set_tag(
+                    "HP", reads_hap[(read.reference_name, read.query_name)], value_type="i"
                 )
-                out_nonpofo_bam.write(out_read.encode())
-    out_nonpofo_bam.close()
+
+            outfile.write(read)
+    logger.debug(f"Indexing BAM file {out_file}...")
+    pysam.index(out_file)
 
 
 def alignment_writer(
-    bam: pysam.AlignmentFile,
+    bam_file: str,
     chrom: str,
     reads_hap: Dict[Tuple[str, str], int],
     chrom_hp_origin: Dict[str, Dict[str, List[Union[str, int, float]]]],
-    outfile: pysam.AlignmentFile,
+    outfile_file: str,
     mapping_quality: int,
     include_supplementary: bool,
 ) -> None:
@@ -424,50 +409,56 @@ def alignment_writer(
         mapping_quality: Minimum mapping quality threshold
         include_supplementary: Whether to include supplementary alignments
     """
-    bamiter = bam.fetch(chrom)
-    if chrom in chrom_hp_origin and chrom_hp_origin[chrom]["HP1"][0] == "maternal":
-        for read in bamiter:
-            read.set_tag("HP", None)
-            read.set_tag("PS", None)
-            if (
-                read.mapping_quality < mapping_quality
-                or read.is_secondary
-                or read.is_qcfail
-                or read.is_duplicate
-                or read.is_unmapped
-                or (read.is_supplementary and not include_supplementary)
-            ):
-                outfile.write(read)
-                continue
-            read_id = read.query_name
-            ref_name = read.reference_name
-            if (ref_name, read_id) in reads_hap:
-                read.set_tag("HP", int(reads_hap[(ref_name, read_id)]))
-            outfile.write(read)
-    elif chrom in chrom_hp_origin and chrom_hp_origin[chrom]["HP2"][0] == "maternal":
-        for read in bamiter:
-            read.set_tag("HP", None)
-            read.set_tag("PS", None)
-            if (
-                read.mapping_quality < mapping_quality
-                or read.is_secondary
-                or read.is_qcfail
-                or read.is_duplicate
-                or read.is_unmapped
-                or (read.is_supplementary and not include_supplementary)
-            ):
-                outfile.write(read)
-                continue
-            read_id = read.query_name
-            ref_name = read.reference_name
-            if (ref_name, read_id) in reads_hap:
-                if reads_hap[(ref_name, read_id)] == 1:
-                    read.set_tag("HP", 2)
-                else:
-                    read.set_tag("HP", 1)
-            outfile.write(read)
-    else:
-        for read in bamiter:
-            read.set_tag("HP", None)
-            read.set_tag("PS", None)
-            outfile.write(read)
+    with pysam.AlignmentFile(bam_file, "rb") as bam:
+        with pysam.AlignmentFile(f"{outfile_file}_{chrom}.bam", "wb", template=bam) as outfile:
+            logger.info(f"Processing chromosome {chrom} for haplotype tagging.")
+            bamiter = bam.fetch(chrom)
+            if chrom in chrom_hp_origin and chrom_hp_origin[chrom]["HP1"][0] == "maternal":
+                for read in bamiter:
+                    read.set_tag("HP", None)
+                    read.set_tag("PS", None)
+                    if (
+                        read.mapping_quality < mapping_quality
+                        or read.is_secondary
+                        or read.is_qcfail
+                        or read.is_duplicate
+                        or read.is_unmapped
+                        or (read.is_supplementary and not include_supplementary)
+                    ):
+                        outfile.write(read)
+                        continue
+                    read_id = read.query_name
+                    ref_name = read.reference_name
+                    if (ref_name, read_id) in reads_hap:
+                        read.set_tag("HP", int(reads_hap[(ref_name, read_id)]))
+                    outfile.write(read)
+            elif chrom in chrom_hp_origin and chrom_hp_origin[chrom]["HP2"][0] == "maternal":
+                for read in bamiter:
+                    read.set_tag("HP", None)
+                    read.set_tag("PS", None)
+                    if (
+                        read.mapping_quality < mapping_quality
+                        or read.is_secondary
+                        or read.is_qcfail
+                        or read.is_duplicate
+                        or read.is_unmapped
+                        or (read.is_supplementary and not include_supplementary)
+                    ):
+                        outfile.write(read)
+                        continue
+                    read_id = read.query_name
+                    ref_name = read.reference_name
+                    if (ref_name, read_id) in reads_hap:
+                        if reads_hap[(ref_name, read_id)] == 1:
+                            read.set_tag("HP", 2)
+                        else:
+                            read.set_tag("HP", 1)
+                    outfile.write(read)
+            else:
+                for read in bamiter:
+                    read.set_tag("HP", None)
+                    read.set_tag("PS", None)
+                    outfile.write(read)
+            logger.info(
+                f"Processing of chromosome {chrom} completed. Output written to {outfile_file}_{chrom}.bam"
+            )
