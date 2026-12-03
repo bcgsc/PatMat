@@ -777,7 +777,7 @@ def _parse_arguments(raw_arguments: typing.List[str]) -> argparse.Namespace:
         "--no_clean",
         dest="clean",
         action="store_false",
-        help="Enable verbose output.",
+        help="Do not clean intermediate files.",
     )
     optional.add_argument(
         "--output_pofo_tagged_cram",
